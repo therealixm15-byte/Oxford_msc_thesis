@@ -801,64 +801,64 @@ def create_budget_allocation_plot(
 
     return fig
 
-def create_budget_allocation_plot(
-    num_nodes_to_test_list,
-    lookback_length,
-):
-    """
-    Plot Variable testing budget allocation across timesteps.
+# def create_budget_allocation_plot(
+#     num_nodes_to_test_list,
+#     lookback_length,
+# ):
+#     """
+#     Plot Variable testing budget allocation across timesteps.
 
-    The first testing decision corresponds to disease timestep L,
-    since the first model input contains a lookback window of
-    L historical incidence values.
-    """
+#     The first testing decision corresponds to disease timestep L,
+#     since the first model input contains a lookback window of
+#     L historical incidence values.
+#     """
 
-    timesteps = list(
-        range(
-            lookback_length,
-            lookback_length
-            + len(num_nodes_to_test_list),
-        )
-    )
+#     timesteps = list(
+#         range(
+#             lookback_length,
+#             lookback_length
+#             + len(num_nodes_to_test_list),
+#         )
+#     )
 
-    fig = go.Figure()
+#     fig = go.Figure()
 
-    fig.add_trace(
-        go.Scatter(
-            x=timesteps,
-            y=num_nodes_to_test_list,
-            mode="lines",
-            name="Testing budget",
-            line=dict(width=2.5),
-        )
-    )
+#     fig.add_trace(
+#         go.Scatter(
+#             x=timesteps,
+#             y=num_nodes_to_test_list,
+#             mode="lines",
+#             name="Testing budget",
+#             line=dict(width=2.5),
+#         )
+#     )
 
-    fig.update_layout(
-        title=dict(
-            text="Variable Testing Budget Allocation",
-            font=dict(size=28),
-        ),
-        xaxis=dict(
-            title=dict(
-                text="Timestep of disease spread",
-                font=dict(size=24),
-            ),
-            tickfont=dict(size=20),
-        ),
-        yaxis=dict(
-            title=dict(
-                text="Nodes selected",
-                font=dict(size=24),
-            ),
-            tickfont=dict(size=20),
-        ),
-        legend=dict(
-            font=dict(size=20),
-        ),
-        template="plotly_white",
-    )
+#     fig.update_layout(
+#         title=dict(
+#             text="Variable Testing Budget Allocation",
+#             font=dict(size=28),
+#         ),
+#         xaxis=dict(
+#             title=dict(
+#                 text="Timestep of disease spread",
+#                 font=dict(size=24),
+#             ),
+#             tickfont=dict(size=20),
+#         ),
+#         yaxis=dict(
+#             title=dict(
+#                 text="Nodes selected",
+#                 font=dict(size=24),
+#             ),
+#             tickfont=dict(size=20),
+#         ),
+#         legend=dict(
+#             font=dict(size=20),
+#         ),
+#         template="plotly_white",
+#     )
 
-    return fig
+#     return fig
 
 
 def create_policy_results_table_plot(
@@ -1664,15 +1664,6 @@ def create_policy_comparison_plot(
         )
 
     fig.update_layout(
-        title=dict(
-            text=(
-                f"Active-learning policy comparison: "
-                f"{metric_name}"
-            ),
-            x=0.5,
-            xanchor="center",
-            font=dict(size=28),
-        ),
         xaxis=dict(
             title=dict(
                 text=xaxis_title,
@@ -1687,18 +1678,24 @@ def create_policy_comparison_plot(
             ),
             tickfont=dict(size=20),
         ),
+
+        # ---------------------------------------------------------
+        # Legend above the plotting area
+        # ---------------------------------------------------------
         legend=dict(
             orientation="h",
             x=0,
-            y=0.98,
+            y=1.12,
             xanchor="left",
-            yanchor="top",
+            yanchor="bottom",
             font=dict(size=20),
         ),
+
+        # Increased top margin to make room for the legend
         margin=dict(
             l=60,
             r=30,
-            t=100,
+            t=180,
             b=60,
         ),
     )

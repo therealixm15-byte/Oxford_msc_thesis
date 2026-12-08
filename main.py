@@ -1,5 +1,5 @@
-from torch_geometric_temporal.dataset import ChickenpoxDatasetLoader
-from torch_geometric_temporal.signal import temporal_signal_split
+#from torch_geometric_temporal.dataset import ChickenpoxDatasetLoader
+#from torch_geometric_temporal.signal import temporal_signal_split
 from omegaconf import DictConfig, OmegaConf
 from hydra.utils import instantiate
 import torch.nn as nn
@@ -120,24 +120,24 @@ def main(cfg: DictConfig):
     print(
         "Constructing datasets for GCN-only temporal ablation..."
     )
-    (
-        dataset_train_gcn_only,
-        _,
-        sim_ids_train_gcn_only,
-        dataset_test_gcn_only,
-        _,
-        sim_ids_test_gcn_only,
-        _,
-        _,
-        _,
-        simulation_params_gcn_only,
-    ) = convert_simulations_to_dataset(
-        sir_simulations,
-        populations,
-        edge_index,
-        edge_attr,
-        gcn_only_cfg,
-    )
+    # (
+    #     dataset_train_gcn_only,
+    #     _,
+    #     sim_ids_train_gcn_only,
+    #     dataset_test_gcn_only,
+    #     _,
+    #     sim_ids_test_gcn_only,
+    #     _,
+    #     _,
+    #     _,
+    #     simulation_params_gcn_only,
+    # ) = convert_simulations_to_dataset(
+    #     sir_simulations,
+    #     populations,
+    #     edge_index,
+    #     edge_attr,
+    #     gcn_only_cfg,
+    # )
 
     # ---------------------------------------------------------
     # Run main experiment pipeline for multiple random seeds
@@ -223,7 +223,7 @@ def main(cfg: DictConfig):
             f"Starting pre-training for seed {seed}..."
         )
 
-        full_model, num_nodes_to_test_list, train_loss_history, eval_mse_history = (
+        full_model, num_nodes_to_test_list, prior_mse_curve, train_loss_history, eval_mse_history = (
             train_surrogate_model(
                 dataset_train_full,
                 sim_ids_train,
@@ -303,36 +303,36 @@ def main(cfg: DictConfig):
             )
         )
 
-        ablated_model, _, _, _ = train_surrogate_model(
-            dataset_train_ablated,
-            sim_ids_train,
-            dataset_test_ablated,
-            sim_ids_test,
-            ablated_model,
-            ablated_optimizer,
-            ablated_pretraining_lr_scheduler,
-            simulation_params,
-            cfg,
-            device,
-        )
+        # ablated_model, _, _, _, _ = train_surrogate_model(
+        #     dataset_train_ablated,
+        #     sim_ids_train,
+        #     dataset_test_ablated,
+        #     sim_ids_test,
+        #     ablated_model,
+        #     ablated_optimizer,
+        #     ablated_pretraining_lr_scheduler,
+        #     simulation_params,
+        #     cfg,
+        #     device,
+        # )
 
-        # evaluate the pretrained ablated model on the test set
-        (
-            ablated_pretrained_mse,
-            _,
-            _,
-            _,
-        ) = evaluate_surrogate_model(
-            dataset_test_ablated,
-            sim_ids_test,
-            ablated_model,
-            simulation_params,
-            device,
-        )
+        # # evaluate the pretrained ablated model on the test set
+        # (
+        #     ablated_pretrained_mse,
+        #     _,
+        #     _,
+        #     _,
+        # ) = evaluate_surrogate_model(
+        #     dataset_test_ablated,
+        #     sim_ids_test,
+        #     ablated_model,
+        #     simulation_params,
+        #     device,
+        # )
 
-        all_seed_ablated_pretrained_mse.append(
-            float(ablated_pretrained_mse.item())
-        )
+        # all_seed_ablated_pretrained_mse.append(
+        #     float(ablated_pretrained_mse.item())
+        # )
 
 
         # ==================================================================
@@ -377,41 +377,41 @@ def main(cfg: DictConfig):
             )
         )
 
-        gcn_only_model, _, _, _ = train_surrogate_model(
-            dataset_train_gcn_only,
-            sim_ids_train_gcn_only,
-            dataset_test_gcn_only,
-            sim_ids_test_gcn_only,
-            gcn_only_model,
-            gcn_only_optimizer,
-            gcn_only_lr_scheduler,
-            simulation_params_gcn_only,
-            gcn_only_cfg,
-            device,
-            gcn_only=True,
-        )
+        # gcn_only_model, _, _, _, _ = train_surrogate_model(
+        #     dataset_train_gcn_only,
+        #     sim_ids_train_gcn_only,
+        #     dataset_test_gcn_only,
+        #     sim_ids_test_gcn_only,
+        #     gcn_only_model,
+        #     gcn_only_optimizer,
+        #     gcn_only_lr_scheduler,
+        #     simulation_params_gcn_only,
+        #     gcn_only_cfg,
+        #     device,
+        #     gcn_only=True,
+        # )
 
-        (
-            gcn_only_pretrained_mse,
-            _,
-            _,
-            _,
-        ) = evaluate_surrogate_model(
-            dataset_test_gcn_only,
-            sim_ids_test_gcn_only,
-            gcn_only_model,
-            simulation_params_gcn_only,
-            device,
-        )
+        # (
+        #     gcn_only_pretrained_mse,
+        #     _,
+        #     _,
+        #     _,
+        # ) = evaluate_surrogate_model(
+        #     dataset_test_gcn_only,
+        #     sim_ids_test_gcn_only,
+        #     gcn_only_model,
+        #     simulation_params_gcn_only,
+        #     device,
+        # )
 
 
-        gcn_only_pretrained_mse = float(
-            gcn_only_pretrained_mse.item()
-        )
+        # gcn_only_pretrained_mse = float(
+        #     gcn_only_pretrained_mse.item()
+        # )
 
-        all_seed_gcn_only_pretrained_mse.append(
-            gcn_only_pretrained_mse
-        )
+        # all_seed_gcn_only_pretrained_mse.append(
+        #     gcn_only_pretrained_mse
+        # )
 
 
         # ---------------------------------------------------------
@@ -437,7 +437,7 @@ def main(cfg: DictConfig):
             f"Starting AL deployment for seed {seed}..."
         )
 
-        policy_eval_histories, uncertainty_histories = AL_deployment(
+        policy_eval_histories, uncertainty_histories, policy_sim_eval_losses = AL_deployment(
             dataset_AL_full,
             dataset_AL_ablated,
             sim_ids_AL,
@@ -449,6 +449,7 @@ def main(cfg: DictConfig):
             ablated_deployment_lr_scheduler,
             simulation_params,
             num_nodes_to_test_list,
+            prior_mse_curve,
             cfg,
             device,
         )
@@ -460,6 +461,38 @@ def main(cfg: DictConfig):
         all_seed_uncertainty_histories.append(
             uncertainty_histories
         )
+
+        # ==========================================================================================================================
+        # Plotting all deployment simulation curves for specified policies to assess the usefulness of an adaptive allocation method
+        # ==========================================================================================================================
+
+        for policy_name in ("Random_Variable", "True_MSE_Oracle_Variable"):
+            simulation_curves = policy_sim_eval_losses.get(policy_name, {})
+
+            if not simulation_curves:
+                print(f"No simulation curves found for {policy_name}")
+                continue
+
+            simulation_histories = {
+                f"Simulation {sim_id}": {
+                    "timesteps": list(range(1, len(mse_curve) + 1)),
+                    "median": mse_curve,
+                    "p25": mse_curve,
+                    "p75": mse_curve,
+                }
+                for sim_id, mse_curve in simulation_curves.items()
+            }
+
+            fig = create_policy_comparison_plot(
+                simulation_histories,
+                metric_name="Next-timestep evaluation MSE",
+                lookback_length=cfg.dataset.num_lookback_steps,
+                show_quantiles=False,
+            )
+
+            wandb.log({
+                f"deployment/{policy_name}/simulation_mse_curves": fig
+            })
 
         # # save results for this seed
         # seed_results = {
@@ -525,7 +558,7 @@ def main(cfg: DictConfig):
     std_num_nodes_to_test_list = np.std(
         budget_array,
         axis=0,
-        ddof=1,
+        ddof=1 if budget_array.shape[0] > 1 else 0,
     ).tolist()
 
     budget_allocation_fig = create_budget_allocation_plot(
@@ -589,35 +622,35 @@ def main(cfg: DictConfig):
     # Pretrained full vs ablated model comparison across seeds
     # ==================================================================
 
-    mean_full_pretrained_mse = float(
-        np.mean(all_seed_full_pretrained_mse)
-    )
+    # mean_full_pretrained_mse = float(
+    #     np.mean(all_seed_full_pretrained_mse)
+    # )
 
-    mean_ablated_pretrained_mse = float(
-        np.mean(all_seed_ablated_pretrained_mse)
-    )
+    # mean_ablated_pretrained_mse = float(
+    #     np.mean(all_seed_ablated_pretrained_mse)
+    # )
 
-    mean_gcn_only_pretrained_mse = float(
-            np.mean(
-                all_seed_gcn_only_pretrained_mse
-            )
-        )
+    # mean_gcn_only_pretrained_mse = float(
+    #         np.mean(
+    #             all_seed_gcn_only_pretrained_mse
+    #         )
+    #     )
 
-    pretrained_ablation_table_fig = (
-        create_pretrained_ablation_results_table(
-            full_model_mse=mean_full_pretrained_mse,
-            ablated_model_mse=mean_ablated_pretrained_mse,
-            gcn_only_model_mse=mean_gcn_only_pretrained_mse,
-        )
-    )
+    # pretrained_ablation_table_fig = (
+    #     create_pretrained_ablation_results_table(
+    #         full_model_mse=mean_full_pretrained_mse,
+    #         ablated_model_mse=mean_ablated_pretrained_mse,
+    #         gcn_only_model_mse=mean_gcn_only_pretrained_mse,
+    #     )
+    # )
 
-    wandb.log({
-        (
-            "final_across_seeds/"
-            "pretrained_ablation/"
-            "results_table"
-        ): pretrained_ablation_table_fig,
-    })
+    # wandb.log({
+    #     (
+    #         "final_across_seeds/"
+    #         "pretrained_ablation/"
+    #         "results_table"
+    #     ): pretrained_ablation_table_fig,
+    # })
 
     # ==================================================================
     # Create final across-seed figures and tables
@@ -638,7 +671,7 @@ def main(cfg: DictConfig):
 
 
     # ------------------------------------------------------------------
-    # Identify fixed-budget, adaptive-budget, and paired policies
+    # Identify fixed-budget, variable-budget, and paired policies
     # ------------------------------------------------------------------
     fixed_policy_names = [
         policy_name
@@ -646,13 +679,20 @@ def main(cfg: DictConfig):
         if (
             policy_name != "No_Fine_Tuning"
             and not policy_name.endswith("_Variable")
+            and not policy_name.endswith("_ASCTIA")
         )
+    ]
+
+    variable_policy_names = [
+        policy_name
+        for policy_name in aggregated_policy_eval_histories
+        if policy_name.endswith("_Variable")
     ]
 
     adaptive_policy_names = [
         policy_name
         for policy_name in aggregated_policy_eval_histories
-        if policy_name.endswith("_Variable")
+        if policy_name.endswith("_ASCTIA")
     ]
 
     paired_policy_names = [
@@ -725,27 +765,27 @@ def main(cfg: DictConfig):
 
 
     # ==================================================================
-    # ADAPTIVE-BUDGET POLICIES + PRETRAINED MODEL
+    # VARIABLE-BUDGET POLICIES + PRETRAINED MODEL
     # ==================================================================
-    if adaptive_policy_names:
+    if variable_policy_names:
 
-        adaptive_budget_histories = {
+        variable_budget_histories = {
             "No_Fine_Tuning":
                 aggregated_policy_eval_histories[
                     "No_Fine_Tuning"
                 ]
         }
 
-        for policy_name in adaptive_policy_names:
-            adaptive_budget_histories[
+        for policy_name in variable_policy_names:
+            variable_budget_histories[
                 policy_name
             ] = aggregated_policy_eval_histories[
                 policy_name
             ]
 
-        adaptive_budget_comparison_fig = (
+        variable_budget_comparison_fig = (
             create_policy_comparison_plot(
-                adaptive_budget_histories,
+                variable_budget_histories,
                 metric_name="Next-timestep evaluation MSE",
                 lookback_length=(
                     cfg.dataset.num_lookback_steps
@@ -753,10 +793,10 @@ def main(cfg: DictConfig):
             )
         )
 
-        adaptive_budget_results_table_fig = (
+        variable_budget_results_table_fig = (
             create_policy_results_table_plot(
                 policy_eval_histories=(
-                    adaptive_budget_histories
+                    variable_budget_histories
                 ),
                 max_timestep=(
                     cfg.dataset.SIR.max_T
@@ -771,84 +811,123 @@ def main(cfg: DictConfig):
         wandb.log({
             (
                 "final_across_seeds/"
-                "adaptive_budget/"
+                "variable_budget/"
                 "policy_comparison/eval_mse"
-            ): adaptive_budget_comparison_fig,
+            ): variable_budget_comparison_fig,
 
             (
                 "final_across_seeds/"
-                "adaptive_budget/"
+                "variable_budget/"
                 "results_table"
-            ): adaptive_budget_results_table_fig,
+            ): variable_budget_results_table_fig,
         })
 
 
     # ==================================================================
-    # FIXED VS ADAPTIVE FOR EACH POLICY
+    # ADAPTIVE POLICIES (ASCTIA) + PRETRAINED MODEL
+    # ==================================================================
+    if adaptive_policy_names:
+        adaptive_policy_histories = {
+            "No_Fine_Tuning": aggregated_policy_eval_histories["No_Fine_Tuning"],
+            **{
+                name: aggregated_policy_eval_histories[name]
+                for name in adaptive_policy_names
+            },
+        }
+
+        adaptive_comparison_fig = create_policy_comparison_plot(
+            adaptive_policy_histories,
+            metric_name="Next-timestep evaluation MSE",
+            lookback_length=cfg.dataset.num_lookback_steps,
+        )
+
+        wandb.log({
+            "final_across_seeds/adaptive/"
+            "policy_comparison/eval_mse": adaptive_comparison_fig,
+        })
+
+
+    # ==================================================================
+    # VARIABLE + ADAPTIVE (ASCTIA) POLICIES ONLY
+    # ==================================================================
+    variable_and_adaptive_policy_names = (
+        variable_policy_names + adaptive_policy_names
+    )
+
+    if variable_and_adaptive_policy_names:
+        variable_and_adaptive_histories = {
+            name: aggregated_policy_eval_histories[name]
+            for name in variable_and_adaptive_policy_names
+        }
+
+        variable_and_adaptive_comparison_fig = create_policy_comparison_plot(
+            variable_and_adaptive_histories,
+            metric_name="Next-timestep evaluation MSE",
+            lookback_length=cfg.dataset.num_lookback_steps,
+        )
+
+        wandb.log({
+            "final_across_seeds/variable_and_adaptive/"
+            "policy_comparison/eval_mse":
+                variable_and_adaptive_comparison_fig,
+        })
+
+
+    # ==================================================================
+    # FIXED VS VARIABLE VS ASCTIA FOR EACH POLICY
     # ==================================================================
     for policy_name in paired_policy_names:
-
-        adaptive_name = (
-            f"{policy_name}_Variable"
-        )
+        variable_name = f"{policy_name}_Variable"
+        adaptive_name = f"{policy_name}_ASCTIA"
 
         comparison_histories = {
             "No_Fine_Tuning":
-                aggregated_policy_eval_histories[
-                    "No_Fine_Tuning"
-                ],
-
+                aggregated_policy_eval_histories["No_Fine_Tuning"],
             policy_name:
-                aggregated_policy_eval_histories[
-                    policy_name
-                ],
-
-            adaptive_name:
-                aggregated_policy_eval_histories[
-                    adaptive_name
-                ],
+                aggregated_policy_eval_histories[policy_name],
+            variable_name:
+                aggregated_policy_eval_histories[variable_name],
         }
 
-        comparison_fig = (
-            create_policy_comparison_plot(
-                comparison_histories,
-                metric_name="Next-timestep evaluation MSE",
-                lookback_length=(
-                    cfg.dataset.num_lookback_steps
-                ),
-                color_overrides={
-                    "No_Fine_Tuning": "#636EFA",
-                    policy_name: "#EF553B",
-                    adaptive_name: "#00CC96",
-                },
+        # Add the ASCTIA version when this policy has one.
+        if adaptive_name in aggregated_policy_eval_histories:
+            comparison_histories[adaptive_name] = (
+                aggregated_policy_eval_histories[adaptive_name]
             )
+
+        color_overrides = {
+            "No_Fine_Tuning": "#636EFA",
+            policy_name: "#EF553B",
+            variable_name: "#00CC96",
+        }
+
+        if adaptive_name in comparison_histories:
+            color_overrides[adaptive_name] = "#AB63FA"
+
+        comparison_fig = create_policy_comparison_plot(
+            comparison_histories,
+            metric_name="Next-timestep evaluation MSE",
+            lookback_length=cfg.dataset.num_lookback_steps,
+            color_overrides=color_overrides,
         )
 
-        comparison_table_fig = (
-            create_policy_results_table_plot(
-                policy_eval_histories=(
-                    comparison_histories
-                ),
-                max_timestep=(
-                    cfg.dataset.SIR.max_T
-                ),
-                lookback_length=(
-                    cfg.dataset.num_lookback_steps
-                ),
-                timestep_spacing=50,
-            )
+        comparison_table_fig = create_policy_results_table_plot(
+            policy_eval_histories=comparison_histories,
+            max_timestep=cfg.dataset.SIR.max_T,
+            lookback_length=cfg.dataset.num_lookback_steps,
+            timestep_spacing=50,
         )
 
         wandb.log({
             (
                 "final_across_seeds/"
-                f"fixed_vs_adaptive/"
+                f"fixed_vs_variable_vs_adaptive/"
                 f"{policy_name}/eval_mse"
             ): comparison_fig,
 
             (
                 "final_across_seeds/"
-                f"fixed_vs_adaptive/"
+                f"fixed_vs_variable_vs_adaptive/"
                 f"{policy_name}/results_table"
             ): comparison_table_fig,
         })

@@ -14,9 +14,9 @@ import networkx as nx
 import json
 import imageio
 import jax
-import jraph
+#import jraph
 from flax import linen as nn
-from node2vec import Node2Vec
+#from node2vec import Node2Vec
 import torch
 from tqdm import tqdm
 from dataclasses import dataclass

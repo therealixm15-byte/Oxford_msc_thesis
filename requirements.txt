@@ -1,6 +1,9 @@
 --extra-index-url https://download.pytorch.org/whl/cu121
 -f https://data.pyg.org/whl/torch-2.5.1+cu121.html
 
+optuna
+hydra-core
+torch-geometric-temporal
 absl-py==2.3.0
 aiohappyeyeballs==2.6.1
 aiohttp==3.12.9

@@ -1,9 +1,9 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch_geometric_temporal.dataset import ChickenpoxDatasetLoader
-from torch_geometric_temporal.signal import temporal_signal_split
-from torch_geometric_temporal.nn.recurrent import DCRNN
+#from torch_geometric_temporal.dataset import ChickenpoxDatasetLoader
+#from torch_geometric_temporal.signal import temporal_signal_split
+#from torch_geometric_temporal.nn.recurrent import DCRNN
 
 from tqdm import tqdm
 import matplotlib.pyplot as plt
@@ -14,6 +14,7 @@ from src.adaptive_batch_allocation import dhondt_allocation
 import wandb
 from hydra.utils import instantiate
 from itertools import groupby
+from src.ASCTIA import calibrate_asctia_hyperparameters, temporary_calibrate_asctia_hyperparameters
 
 
 def train_surrogate_model(
@@ -129,7 +130,7 @@ def train_surrogate_model(
         log_mse = log_mse / (time+1)
 
         if epoch == cfg.training.pretraining.max_epoch - 1:
-            eval_mse, y_preds, y_trues, temporal_masks, median_timestep_mse = evaluate_surrogate_model(
+            eval_mse, y_preds, y_trues, temporal_masks, median_timestep_mse, calibration_curves = evaluate_surrogate_model(
                     test_dataset, sim_ids_test,
                     model, simulation_params, device, return_timestep_median_mse=True
                 )
@@ -142,11 +143,14 @@ def train_surrogate_model(
                 max_seats_per_party=cfg.model.model.num_nodes,
                 )
             # create plot of budget allocation across timesteps
-            budget_allocation_plot = create_budget_allocation_plot(num_nodes_to_test_list, lookback_length=cfg.dataset.num_lookback_steps)
+            #budget_allocation_plot = create_budget_allocation_plot(num_nodes_to_test_list, lookback_length=cfg.dataset.num_lookback_steps)
 
             print(f"Adaptive test allocation:")
             print()
             print(num_nodes_to_test_dict)
+            print()
+            #calibrate_asctia_hyperparameters(calibration_curves, cfg, device)
+            temporary_calibrate_asctia_hyperparameters(calibration_curves, cfg, device)
         else:
             eval_mse, y_preds, y_trues, temporal_masks = evaluate_surrogate_model(
                     test_dataset, sim_ids_test,
@@ -201,8 +205,8 @@ def train_surrogate_model(
 
             # add plot of budget allocation across timesteps to wandb
             # MUST have final epoch be divisible by ten, otherwise the budget allocation plot will never be logged to wandb
-            if epoch == cfg.training.pretraining.max_epoch - 1:
-                log_dict["pretrain/adaptive_budget_allocation"] = budget_allocation_plot
+            #if epoch == cfg.training.pretraining.max_epoch - 1:
+            #    log_dict["pretrain/adaptive_budget_allocation"] = budget_allocation_plot
             
             wandb.log(log_dict)
         elif cfg.seed == cfg.plot_seed:
@@ -217,7 +221,7 @@ def train_surrogate_model(
             )
 
 
-    return model, num_nodes_to_test_list, train_loss_history, eval_mse_history
+    return model, num_nodes_to_test_list, median_timestep_mse.tolist(), train_loss_history, eval_mse_history
 
             
 
@@ -231,7 +235,8 @@ def evaluate_surrogate_model(
 ):
     """
     Evaluate the surrogate model on the test dataset. If return_timestep_median_mse is True, 
-    also compute the median next timestep MSE across all simulations in the testing dataset.
+    also compute the median next timestep MSE across all simulations in the testing dataset
+    and a dictionary of the MSE curves for each simulation in the testing dataset.
     """
     model = model.to(device)
     model.eval()
@@ -338,12 +343,17 @@ def evaluate_surrogate_model(
             sim_timestep_mse_tensor,
             dim=0,
         ).values
+        calibration_curves = {
+            sim_id: curve.detach().cpu().flatten().tolist()
+            for sim_id, curve in enumerate(all_sim_timestep_mse)
+        }
         return (
             eval_mse,
             y_preds,
             y_trues,
             temporal_masks,
             median_timestep_mse,
+            calibration_curves
         )
     return (
         eval_mse,

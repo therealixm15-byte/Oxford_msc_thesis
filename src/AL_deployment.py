@@ -3,9 +3,9 @@ from email import policy
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch_geometric_temporal.dataset import ChickenpoxDatasetLoader
-from torch_geometric_temporal.signal import temporal_signal_split
-from torch_geometric_temporal.nn.recurrent import DCRNN
+#from torch_geometric_temporal.dataset import ChickenpoxDatasetLoader
+#from torch_geometric_temporal.signal import temporal_signal_split
+#from torch_geometric_temporal.nn.recurrent import DCRNN
 
 from tqdm import tqdm
 import matplotlib.pyplot as plt
@@ -18,6 +18,7 @@ import wandb
 import plotly.graph_objects as go
 from src.visualization_utils import create_policy_comparison_plot, create_plotly_uncertainty_time_series_plot, create_policy_results_table_plot
 from src.quality_of_quantified_uncertainty import interval_metrics, crps
+from src.ASCTIA import asctia_method
 
 
 def AL_deployment(
@@ -32,6 +33,7 @@ def AL_deployment(
     ablated_lr_scheduler,
     simulation_params,
     num_nodes_to_test_list,
+    prior_mse_curve,
     cfg,
     device,
     policy_fn=None,
@@ -56,8 +58,14 @@ def AL_deployment(
         cfg=cfg,
         device=device,
     )
+    # Evaluate total budget, to be used for adaptive budget allocation
+    total_budget=cfg.training.active_learning.num_nodes_to_test * (cfg.dataset.SIR.max_T - cfg.dataset.num_lookback_steps)
     policy_eval_histories["No_Fine_Tuning"] = pretrained_eval_history
     model.load_state_dict(copy.deepcopy(pretrained_model_state))
+    # save copy of the original prior test allocation to be carried over between deployment simulations
+    base_num_nodes_to_test_list = np.asarray(num_nodes_to_test_list).copy()
+    # save mse curves for all deployment simulations per policy to access usefulness of an adaptive allocation method
+    policy_sim_eval_losses = {}
     for policy_name, policy_cfg in cfg.training.active_learning.policies.items():
         print(f"Running AL experiment with policy: {policy_name}")
         simulation_update_timesteps = []
@@ -131,6 +139,9 @@ def AL_deployment(
             sim_plot_mc_means = []
             sim_plot_mc_stds = []
             temporal_masks = [ torch.zeros(cfg.model.model.num_nodes,dtype=torch.float32)]
+            # reset the budget to its total amount and the test allocation to the original prior
+            remaining_budget = total_budget
+            num_nodes_to_test_list = np.asarray(base_num_nodes_to_test_list).copy()
             for local_time_of_sim, dataset_idx in enumerate(sim_indices[:-1]):
                 model.train()
                 #print(f"this is used to index the AL_dataset: {dataset_idx}")
@@ -155,9 +166,34 @@ def AL_deployment(
                 evaluate_loss = evaluate_surrogate_model(AL_dataset, dataset_idx, hidden_states_copy, AL_mask, model, device, cfg)
                 sim_eval_losses.append((evaluate_loss))
 
+                # Check if adaptive budget allocation method will be implemented
+                if policy_name.endswith("_ASCTIA") and local_time_of_sim % cfg.budget.REFIT_EVERY == 0:
+                    updated_remaining_budget_allocation = asctia_method(remaining_budget, sim_eval_losses, prior_mse_curve, cfg, device)
+                    next_timestep_index = local_time_of_sim + 1
+                    num_nodes_to_test_list[next_timestep_index:] = updated_remaining_budget_allocation
+                    
+                    
+                    
+                    if next_timestep_index != len(sim_eval_losses):
+                        raise ValueError(
+                            f"Index mismatch: expected the next unobserved timestep to be "
+                            f"{next_timestep_index}, but sim_eval_losses contains "
+                            f"{len(sim_eval_losses)} observations."
+                        )
 
+                    expected_length = len(num_nodes_to_test_list) - next_timestep_index
+                    if len(updated_remaining_budget_allocation) != expected_length:
+                        raise ValueError(
+                            f"Allocation length mismatch: expected {expected_length} values "
+                            f"starting at timestep {next_timestep_index}, but ASCTIA returned "
+                            f"{len(updated_remaining_budget_allocation)}."
+                        )
+
+
+                    
                 num_nodes_to_select = num_nodes_to_test_list[local_time_of_sim]
-                if policy_name == "MC_Dropout_Variance" or policy_name == "BALSA_KL_Pairs" or policy_name == "Ablated_Model" or policy_name == "BALSA_KL_Pairs_Variable":
+                remaining_budget -= num_nodes_to_select
+                if policy_name == "MC_Dropout_Variance" or policy_name == "BALSA_KL_Pairs" or policy_name == "Ablated_Model" or policy_name == "BALSA_KL_Pairs_Variable" or policy_name == "BALSA_KL_Pairs_ASCTIA":
                     AL_selected_nodes, mc_predictions = policy_fn(model, snapshot, hidden_states_copy, AL_mask, num_nodes_to_select, cfg, device)
                     mc_mean = mc_predictions.mean(dim=0)
                     mc_std = mc_predictions.std(
@@ -178,7 +214,7 @@ def AL_deployment(
                     acc_uncertainty_metrics.setdefault(f"{policy_name}_coverage", []).append(coverage)
                     acc_uncertainty_metrics.setdefault(f"{policy_name}_width", []).append(width)
                     acc_uncertainty_metrics.setdefault(f"{policy_name}_crps", []).append(crps_value)
-                elif policy_name == "Predicted_Incidence_Variable" or policy_name == "Predicted_Incidence":
+                elif policy_name == "Predicted_Incidence_Variable" or policy_name == "Predicted_Incidence" or policy_name == "Predicted_Incidence_ASCTIA":
                     AL_selected_nodes = policy_fn(model, snapshot, hidden_states_copy, AL_mask, num_nodes_to_select, cfg, device, y_hat.detach())
                 else:
                     AL_selected_nodes = policy_fn(model, snapshot, hidden_states_copy, AL_mask, num_nodes_to_select, cfg, device)
@@ -290,7 +326,7 @@ def AL_deployment(
             acc_train_loss.append(sim_train_losses)
             acc_eval_loss.append(sim_eval_losses)
             # collect uncertainty metrics for this simulation to be used for plotting
-            if policy_name == "MC_Dropout_Variance" or policy_name == "BALSA_KL_Pairs" or policy_name == "BALSA_KL_Pairs_Variable":
+            if policy_name == "MC_Dropout_Variance" or policy_name == "BALSA_KL_Pairs" or policy_name == "BALSA_KL_Pairs_Variable" or policy_name == "BALSA_KL_Pairs_ASCTIA":
                 all_uncertainty_metrics.setdefault(f"{policy_name}_coverage", []).append(acc_uncertainty_metrics[f"{policy_name}_coverage"])
                 all_uncertainty_metrics.setdefault(f"{policy_name}_width", []).append(acc_uncertainty_metrics[f"{policy_name}_width"])
                 all_uncertainty_metrics.setdefault(f"{policy_name}_crps", []).append(acc_uncertainty_metrics[f"{policy_name}_crps"])
@@ -302,6 +338,7 @@ def AL_deployment(
                     #"MC_Dropout_Variance",
                     "BALSA_KL_Pairs",
                     "BALSA_KL_Pairs_Variable",
+                    "BALSA_KL_Pairs_ASCTIA",
                 }
                 and sim_plot_y_trues
             ):
@@ -325,6 +362,12 @@ def AL_deployment(
                 policy_sim_num_steps.append(sim_y_trues.shape[0])
                 policy_plot_masks.append(sir_temporal_masks)
 
+        # for these policies retain all mse curves for all deployment simulations to assess the usefulness of an adaptive allocation method
+        if policy_name in {"Random_Variable", "True_MSE_Oracle_Variable"}:
+            policy_sim_eval_losses[policy_name] = dict(
+                zip(unique_sim_ids, acc_eval_loss)
+            )
+        
         # Find and store median and interquartile (25th and 75th percentiles) range of training and evaluation losses across all simulations for this policy
         max_train_len = max(len(sim) for sim in acc_train_loss)
 
@@ -578,6 +621,7 @@ def AL_deployment(
         #"MC_Dropout_Variance",
         "BALSA_KL_Pairs",
         "BALSA_KL_Pairs_Variable",
+        "BALSA_KL_Pairs_ASCTIA",
     ]
     uncertainty_metric_names = [
         "coverage",
@@ -712,7 +756,7 @@ def AL_deployment(
             #"deployment/results_table": results_table_fig,
         })
 
-    return policy_eval_histories, plot_uncertainty_metrics
+    return policy_eval_histories, plot_uncertainty_metrics, policy_sim_eval_losses
 
 
 def evaluate_surrogate_model(AL_dataset, dataset_idx, hidden_states, AL_mask, model, device, cfg):

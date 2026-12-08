@@ -8,6 +8,7 @@ defaults:
   - logger: wandb_personal
   - training: default  # Use training config with temporal smoothing
   # - override hydra/launcher: submitit_slurm
+  - budget: asctia
 data_seed: 42
 num_seeds: 5
 seed_to_run: 0
