@@ -1701,3 +1701,54 @@ def create_policy_comparison_plot(
     )
 
     return fig
+
+
+
+
+def create_rollout_plot(true_curve, rollouts, lookback_length, sim_id, policy_name):
+    """
+    true_curve: [T] graph-average true incidence for one simulation.
+    rollouts:   list of (start_t, curve), curve[0] is the prediction at start_t.
+    """
+    fig = go.Figure()
+    t_axis = np.arange(len(true_curve)) + lookback_length
+    fig.add_trace(go.Scatter(
+        x=t_axis, y=true_curve, mode="lines",
+        line=dict(color="black", width=2.5), name="True incidence",
+    ))
+    for start_t, curve in rollouts:
+        x = np.arange(start_t, start_t + len(curve)) + lookback_length
+        fig.add_trace(go.Scatter(
+            x=x, y=curve, mode="lines", line=dict(width=1.2), opacity=0.8,
+            name=f"Rollout from t={start_t + lookback_length}",
+        ))
+    fig.update_layout(
+        title=f"Autoregressive rollouts — {policy_name}, simulation {sim_id}",
+        xaxis_title="Timestep of disease spread",
+        yaxis_title="Median incidence per 100k across nodes",
+        template="plotly_white",
+    )
+    return fig
+
+
+def create_all_true_curves_plot(true_curves, lookback_length, policy_name):
+    """
+    true_curves: list of (sim_id, curve), curve is the [T] graph-average true incidence of one simulation.
+    Simulations can have different lengths (dynamic_T), so each one gets its own x-axis.
+    """
+    fig = go.Figure()
+    palette = qualitative.Dark24
+    for i, (sim_id, curve) in enumerate(true_curves):
+        t_axis = np.arange(len(curve)) + lookback_length
+        fig.add_trace(go.Scatter(
+            x=t_axis, y=curve, mode="lines",
+            line=dict(color=palette[i % len(palette)], width=1.5),
+            name=f"Simulation {sim_id}",
+        ))
+    fig.update_layout(
+        title=f"True incidence of all deployment simulations — {policy_name}",
+        xaxis_title="Timestep of disease spread",
+        yaxis_title="Median incidence per 100k across nodes",
+        template="plotly_white",
+    )
+    return fig

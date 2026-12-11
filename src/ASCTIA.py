@@ -3,6 +3,11 @@ import torch
 from scipy.optimize import minimize
 from src.adaptive_batch_allocation import dhondt_allocation
 import optuna
+import plotly.graph_objects as go
+import wandb
+import random
+from collections import deque
+from omegaconf import OmegaConf
 
 
 def _rbf_kernel(x1, x2, length_scale, output_std):
@@ -696,3 +701,190 @@ def asctia_method(
                     )
 
     return updated_remaining_budget_allocation
+
+
+# def timestep_importance_scores(
+#     incidence_predictions,
+#     cfg,
+#     device
+# ):
+#     """
+#     From predictions of incidence on the entire mobility network on each graph
+#     snapshot, compute the incidence curve that will be used to compute the 
+#     budget allocation using ASCTIA. This function essentially computes how
+#     important each timestep is.
+
+#     Args:
+#         incidence_predictions:
+#             Predictions of incidence on the entire mobility network on all graph
+#             snapshot.
+#         cfg:
+#             Hydra config
+#         device:
+#             PyTorch device
+#     Returns:
+#         incidence_curve:
+#             List of floats, one for each timestep, indicating the importance of
+#             that timestep.
+#     """
+#     incidence_curve = []
+#     for snapshot in incidence_predictions:
+#         # Compute the mean of the absolute incidence across all nodes for this snapshot
+#         mean_incidence = torch.mean(torch.abs(snapshot)).item()
+#         # Compute the standard deviation of the incidence across all nodes for this snapshot
+#         std_incidence = torch.std(snapshot).item()
+#         # Combine mean and standard deviation to get a single importance score for this snapshot
+#         importance_score = cfg.budget.alpha * mean_incidence + cfg.budget.beta * std_incidence
+#         incidence_curve.append(importance_score)
+#     return incidence_curve
+
+
+def timestep_importance_scores(
+    incidence_predictions,
+    cfg,
+    device,
+    plot_name=None,
+):
+    """
+    ... (your docstring) ...
+        plot_name:
+            If given, log a plot of mean(|incidence|) ± one std per timestep
+            to wandb under this name. If None, no plot is made.
+    """
+    incidence_curve = []
+    mean_abs_list = []
+    std_abs_list = []
+    for snapshot in incidence_predictions:
+        # Compute the mean of the absolute incidence across all nodes for this snapshot
+        mean_incidence = torch.mean(torch.abs(snapshot)).item()
+        # Compute the standard deviation of the incidence across all nodes for this snapshot
+        std_incidence = torch.std(snapshot).item()
+        # Combine mean and standard deviation to get a single importance score for this snapshot
+        importance_score = cfg.budget.alpha * mean_incidence + cfg.budget.beta * std_incidence
+        incidence_curve.append(importance_score)
+
+        # values for the plot
+        mean_abs_list.append(mean_incidence)
+        std_abs_list.append(std_incidence)
+
+    if plot_name is not None and cfg.seed == cfg.plot_seed:
+        mean_arr = np.asarray(mean_abs_list)
+        std_arr = np.asarray(std_abs_list)
+        # first prediction corresponds to timestep L, as in the other plots
+        timesteps = np.arange(len(mean_arr)) + cfg.dataset.num_lookback_steps
+
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(
+            x=np.concatenate([timesteps, timesteps[::-1]]),
+            y=np.concatenate([mean_arr + std_arr, (mean_arr - std_arr)[::-1]]),
+            fill="toself",
+            fillcolor="rgba(99,110,250,0.2)",
+            line=dict(color="rgba(0,0,0,0)"),
+            hoverinfo="skip",
+            name="± 1 std",
+        ))
+        fig.add_trace(go.Scatter(
+            x=timesteps,
+            y=mean_arr,
+            mode="lines",
+            line=dict(color="#636EFA"),
+            name="mean(|incidence|)",
+            hovertemplate="Timestep: %{x}<br>Mean: %{y:.4f}<extra></extra>",
+        ))
+        fig.update_layout(
+            xaxis_title="Timestep of disease spread",
+            yaxis_title="mean(|incidence|) ± 1 std",
+            template="plotly_white",
+        )
+        wandb.log({f"pretrain/timestep_importance/{plot_name}": fig})
+
+    return incidence_curve
+
+
+def get_norm_stats(cfg, device):
+    """
+    Read the normalisation statistics stored in cfg.dataset.normalization by preprocessing.
+    Returns (mean_x [N, L], std_x [N, L], mean_y [N], std_y [N]) as tensors, or None if the
+    data was not normalised (binary output).
+    """
+    norm = cfg.dataset.get("normalization", None)
+    if norm is None:
+        return None
+    norm = OmegaConf.to_container(norm)
+    return tuple(
+        torch.tensor(norm[key], dtype=torch.float32, device=device)
+        for key in ("mean_x", "std_x", "mean_y", "std_y")
+    )
+
+
+
+def autoregressive_rollout(model, x_t, edge_index, edge_attr, hidden_states, y_hat,
+                           num_future_steps, cfg, device, observe_history=False):
+    """
+    Feed the model its own predictions to forecast timesteps t+1 ... t+num_future_steps,
+    starting from the state after timestep t. Every node is treated as observed at
+    every rollout step. Leaves the model, its temporal masks and all random number
+    generators exactly as they were.
+
+    Args:
+        observe_history:
+            If False, the L past lags keep the real observation pattern from deployment,
+            and only the new (predicted) lags are fully observed.
+            If True, the past lags are also marked fully observed, so the model sees the
+            true past values of every node.
+
+    Returns:
+        [num_future_steps, N] tensor (CPU) of predictions in normalised y-space.
+    """
+    norm_stats = get_norm_stats(cfg, device)
+    if norm_stats is None:
+        raise ValueError("autoregressive_rollout needs normalised data (cfg.dataset.normalization is None).")
+    mean_x, std_x, mean_y, std_y = norm_stats
+    N, L = x_t.shape
+    if num_future_steps <= 0:
+        return torch.empty(0, N)
+
+    # ---- save everything the rollout could change ----
+    was_training = model.training
+    saved_train_masks = [m.clone() for m in model.embed.temporal_train_masks]
+    saved_test_masks = [m.clone() for m in model.embed.temporal_test_masks]
+    torch_rng = torch.get_rng_state()
+    cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+    np_rng = np.random.get_state()
+    py_rng = random.getstate()
+
+    preds = []
+    try:
+        model.eval()                                       # no dropout
+        if observe_history:
+            # every node observed in all L past lags as well
+            model.embed.temporal_test_masks = deque(
+                [torch.ones(N, device=x_t.device) for _ in range(L)], maxlen=L
+            )
+        else:
+            # start from the real observation history of the deployment
+            model.embed.make_test_mask_equal_to_train_mask()
+        h = None if hidden_states is None else [s.detach().clone() for s in hidden_states]
+        x = x_t.detach().clone()
+        pred = y_hat.detach().view(-1)                     # prediction of y_t (normalised)
+        full_mask = torch.ones(N, dtype=torch.bool, device=x_t.device)   # all nodes observed
+        with torch.no_grad():
+            for _ in range(num_future_steps):
+                raw = pred * std_y + mean_y                       # back to incidence per 100k
+                new_col = (raw - mean_x[:, -1]) / std_x[:, -1]    # into input (x) normalisation
+                x = torch.cat([x[:, 1:], new_col.unsqueeze(1)], dim=1)
+                pred, _, h, _ = model(x, edge_index, edge_attr, h, external_mask=full_mask)
+                pred = pred.view(-1)
+                preds.append(pred.detach().cpu())
+    finally:
+        # ---- put everything back exactly as it was ----
+        model.embed.temporal_train_masks = deque(saved_train_masks, maxlen=L)
+        model.embed.temporal_test_masks = deque(saved_test_masks, maxlen=L)
+        torch.set_rng_state(torch_rng)
+        if cuda_rng is not None:
+            torch.cuda.set_rng_state_all(cuda_rng)
+        np.random.set_state(np_rng)
+        random.setstate(py_rng)
+        model.train(was_training)
+
+    return torch.stack(preds)

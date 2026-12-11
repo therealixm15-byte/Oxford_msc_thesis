@@ -19,3 +19,13 @@ visualise: False
 device: cuda
 # experiment_name: ${model.name}_${dataset.name}_experiment
 experiment_name: ${logger.recurrent_component}_${dataset.graph}_${model.model.probability_of_selecting_nodes}
+# cache the raw SIR simulations; the file name depends on the dataset config and data_seed,
+# so changing either of them automatically regenerates the simulations
+simulation_cache:
+  use: True
+  dir: cache/simulations
+# save the pre-trained model after pre-training, or load it and skip pre-training
+pretrained_checkpoint:
+  save: True     # save model + allocations after pre-training (overwrites the file at path)
+  load: False    # True = skip pre-training and load the checkpoint instead
+  path: checkpoints/pretrained_seed${seed_to_run}.pt

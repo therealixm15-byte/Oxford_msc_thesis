@@ -16,9 +16,10 @@ import copy
 import numpy as np
 import wandb
 import plotly.graph_objects as go
-from src.visualization_utils import create_policy_comparison_plot, create_plotly_uncertainty_time_series_plot, create_policy_results_table_plot
+from src.visualization_utils import create_policy_comparison_plot, create_plotly_uncertainty_time_series_plot, create_policy_results_table_plot, create_rollout_plot, create_all_true_curves_plot
 from src.quality_of_quantified_uncertainty import interval_metrics, crps
-from src.ASCTIA import asctia_method
+from src.ASCTIA import asctia_method, autoregressive_rollout, get_norm_stats
+from src.pre_training import beta_nll_loss
 
 
 def AL_deployment(
@@ -33,6 +34,7 @@ def AL_deployment(
     ablated_lr_scheduler,
     simulation_params,
     num_nodes_to_test_list,
+    inci_num_nodes_to_test_list,
     prior_mse_curve,
     cfg,
     device,
@@ -89,7 +91,8 @@ def AL_deployment(
         if cfg.dataset.output_binary:
             loss_fn = nn.BCEWithLogitsLoss(reduction="sum")
         else:
-            loss_fn = F.gaussian_nll_loss
+            beta = getattr(cfg.training, "nll_beta", 0.5)
+            loss_fn = lambda mean, target, var, full=True: beta_nll_loss(mean, target, var, full=full, beta=beta)
         mse_fn = nn.MSELoss()
 
         # per-step temporal smoothing weight (optional in config)
@@ -110,6 +113,18 @@ def AL_deployment(
         policy_plot_y_stds = []
         policy_plot_masks = []
         policy_sim_num_steps = []
+        # setup parameters for rollout plots of the model's autoregressive predictions across multiple future timesteps
+        rollout_policy = getattr(cfg.training.active_learning, "rollout_plot_policy", None)
+        rollout_every = getattr(cfg.training.active_learning, "rollout_plot_every", 30)
+        rollout_observe_history = getattr(cfg.training.active_learning, "rollout_observe_history", False)
+        make_rollout_plots = (
+            cfg.dataset.get("normalization", None) is not None
+            and policy_name == rollout_policy
+            and cfg.seed == cfg.plot_seed
+        )
+        if make_rollout_plots:
+            _, _, mean_y_cpu, std_y_cpu = get_norm_stats(cfg, "cpu")
+            all_rollout_true_curves = []
         for sim_id in unique_sim_ids:
             print(f"Starting AL deployment for simulation {sim_id}")
             # Restore original pretrained model before each AL experiment
@@ -128,6 +143,7 @@ def AL_deployment(
             prev_y_hat = None
             hidden_states = None
             true_incidence = []
+            sim_rollouts = []
             model.embed.reset_train_temporal_masks()
             loss = torch.tensor(0.0, device=device)
             #instantiate AL_mask for the observed nodes by AL policy
@@ -166,13 +182,23 @@ def AL_deployment(
                 evaluate_loss = evaluate_surrogate_model(AL_dataset, dataset_idx, hidden_states_copy, AL_mask, model, device, cfg)
                 sim_eval_losses.append((evaluate_loss))
 
+                if make_rollout_plots and local_time_of_sim % rollout_every == 0:
+                    num_future_steps = len(sim_indices[:-1]) - (local_time_of_sim + 1)
+                    future = autoregressive_rollout(
+                        model, x_t, snapshot.edge_index, snapshot.edge_attr,
+                        hidden_states, y_hat, num_future_steps, cfg, device,
+                        observe_history=rollout_observe_history,
+                    )
+                    # prepend the prediction at t itself, so the curve starts where it was launched
+                    curve = torch.cat([y_hat.detach().cpu().view(1, -1), future], dim=0)   # [1+K, N]
+                    curve_raw = (curve * std_y_cpu + mean_y_cpu).median(dim=1).values.numpy()   # node median, real units
+                    sim_rollouts.append((local_time_of_sim, curve_raw))
+
                 # Check if adaptive budget allocation method will be implemented
                 if policy_name.endswith("_ASCTIA") and local_time_of_sim % cfg.budget.REFIT_EVERY == 0:
                     updated_remaining_budget_allocation = asctia_method(remaining_budget, sim_eval_losses, prior_mse_curve, cfg, device)
                     next_timestep_index = local_time_of_sim + 1
                     num_nodes_to_test_list[next_timestep_index:] = updated_remaining_budget_allocation
-                    
-                    
                     
                     if next_timestep_index != len(sim_eval_losses):
                         raise ValueError(
@@ -189,9 +215,14 @@ def AL_deployment(
                             f"{len(updated_remaining_budget_allocation)}."
                         )
 
-
-                    
+                # if policy_name.endswith("_Online") and local_time_of_sim % cfg.budget.REFIT_EVERY == 0:
+                #     updated_remaining_budget_allocation = inci_online(snapshot, cfg, device)
+                #     next_timestep_index = local_time_of_sim + 1
+                #     num_nodes_to_test_list[next_timestep_index:] = updated_remaining_budget_allocation 
+ 
                 num_nodes_to_select = num_nodes_to_test_list[local_time_of_sim]
+                if policy_name.endswith("_Inci"):
+                    num_nodes_to_select = inci_num_nodes_to_test_list[local_time_of_sim]
                 remaining_budget -= num_nodes_to_select
                 if policy_name == "MC_Dropout_Variance" or policy_name == "BALSA_KL_Pairs" or policy_name == "Ablated_Model" or policy_name == "BALSA_KL_Pairs_Variable" or policy_name == "BALSA_KL_Pairs_ASCTIA":
                     AL_selected_nodes, mc_predictions = policy_fn(model, snapshot, hidden_states_copy, AL_mask, num_nodes_to_select, cfg, device)
@@ -332,6 +363,15 @@ def AL_deployment(
                 all_uncertainty_metrics.setdefault(f"{policy_name}_crps", []).append(acc_uncertainty_metrics[f"{policy_name}_crps"])
             # collect true incidence values to use for plotting 
             all_true_incidence.append(np.stack(true_incidence, axis=0))
+            # make rollout plots
+            if make_rollout_plots:
+                true_arr = np.stack(true_incidence, axis=0)                              # [T, N] normalised
+                true_curve = np.median(true_arr * std_y_cpu.numpy() + mean_y_cpu.numpy(), axis=1)
+                rollout_fig = create_rollout_plot(
+                    true_curve, sim_rollouts, cfg.dataset.num_lookback_steps, sim_id, policy_name,
+                )
+                wandb.log({f"deployment/autoregressive_rollouts/{policy_name}/sim_{sim_id}": rollout_fig})
+                all_rollout_true_curves.append((sim_id, true_curve))
             # save the predictions and true incidence values for this simulation to be used for the per-node plots
             if (
                 policy_name in {
@@ -362,6 +402,13 @@ def AL_deployment(
                 policy_sim_num_steps.append(sim_y_trues.shape[0])
                 policy_plot_masks.append(sir_temporal_masks)
 
+        # plot the true incidence curves of all deployment simulations together
+        if make_rollout_plots and all_rollout_true_curves:
+            all_true_fig = create_all_true_curves_plot(
+                all_rollout_true_curves, cfg.dataset.num_lookback_steps, policy_name,
+            )
+            wandb.log({f"deployment/autoregressive_rollouts/{policy_name}/all_true_incidence": all_true_fig})
+        
         # for these policies retain all mse curves for all deployment simulations to assess the usefulness of an adaptive allocation method
         if policy_name in {"Random_Variable", "True_MSE_Oracle_Variable"}:
             policy_sim_eval_losses[policy_name] = dict(

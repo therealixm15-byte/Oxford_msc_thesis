@@ -15,7 +15,7 @@ from src.temporal_masking import ManageMasking
     
 
 class GRU_GCN_Layer(nn.Module):
-    def __init__(self, input_dim, gru_hidden_dim, gcn_hidden_dim, dropout):
+    def __init__(self, input_dim, gru_hidden_dim, gcn_hidden_dim, dropout, residual=True):
         """
         Implement a layer of GRU + GCN       
         """
@@ -47,6 +47,9 @@ class GRU_GCN_Layer(nn.Module):
         self.act = nn.ReLU()
         self.dropout_before_gcn = nn.Dropout(dropout)
         self.dropout_after_gcn = nn.Dropout(dropout)
+        self.residual = residual                                  
+        if residual:                                               
+            self.norm = nn.LayerNorm(gru_hidden_dim) 
 
     # For GCN_GRU layer
     # def forward(self, x_t, h, edge_index, edge_weight=None):
@@ -90,14 +93,18 @@ class GRU_GCN_Layer(nn.Module):
         h_gcn = self.gcn(gcn_input, edge_index, edge_weight) # [num_nodes, gcn_hidden_dim]
         h_gcn = self.act(h_gcn)
         h_gcn = self.dropout_after_gcn(h_gcn)
-        h_next = self.project_h(h_gcn) # [num_nodes, gru_hidden_dim]
+        if self.residual:
+            # keep the node's own memory and add the neighbourhood information on top
+            h_next = self.norm(h_gru + self.project_h(h_gcn))      # [N, gru_hidden_dim]
+        else:
+            h_next = self.project_h(h_gcn) # [num_nodes, gru_hidden_dim]
         return h_next
 
 
 class GRU_GCN_Model(nn.Module):
     def __init__(self, input_dim, embed_dim, gru_hidden_dim, gcn_hidden_dim, 
                  output_dim, probability_of_selecting_nodes, num_nodes,
-                 return_temporal_mask, device, dropout, num_layers=1): 
+                 return_temporal_mask, device, dropout, num_layers=1, residual=True): 
         """
         Stack multiple layers of GRU_GCN_Layer followed by dropout and a final prediction head 
         """      
@@ -112,9 +119,9 @@ class GRU_GCN_Model(nn.Module):
         self.layer_list = nn.ModuleList()
         for i in range(num_layers):
             if i == 0:
-                self.layer_list.append(GRU_GCN_Layer(input_dim * (embed_dim + 1), gru_hidden_dim, gcn_hidden_dim, dropout))
+                self.layer_list.append(GRU_GCN_Layer(input_dim * (embed_dim + 1), gru_hidden_dim, gcn_hidden_dim, dropout, residual))
             else:
-                self.layer_list.append(GRU_GCN_Layer(gru_hidden_dim, gru_hidden_dim, gcn_hidden_dim, dropout))
+                self.layer_list.append(GRU_GCN_Layer(gru_hidden_dim, gru_hidden_dim, gcn_hidden_dim, dropout, residual))
         self.dropout = nn.Dropout(dropout)
         self.prediction_head = nn.Linear(gru_hidden_dim, output_dim)
     

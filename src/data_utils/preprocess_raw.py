@@ -21,6 +21,7 @@ import torch
 from tqdm import tqdm
 from dataclasses import dataclass
 from torch_geometric_temporal.signal import StaticGraphTemporalSignal
+from omegaconf import open_dict
 
 device = 'cuda' if torch.cuda.is_available() else \
     'mps' if torch.mps.is_available() else 'cpu'
@@ -240,6 +241,14 @@ def convert_simulations_to_dataset(
         dataset_train.y = (dataset_train.y - mean_y) / std_y
         dataset_test.y = (dataset_test.y - mean_y) / std_y
         dataset_AL.y = (dataset_AL.y - mean_y) / std_y
+        # store the normalisation statistics in the config for later use (e.g. autoregressive rollouts)
+        with open_dict(cfg):
+            cfg.dataset.normalization = {
+                "mean_x": mean_x.tolist(),   # [N, L]
+                "std_x": std_x.tolist(),     # [N, L]
+                "mean_y": mean_y.tolist(),   # [N]
+                "std_y": std_y.tolist(),     # [N]
+            }
 
     # extract sim_ids (both training and test)
     sim_ids_train = dataset_train.sim_ids

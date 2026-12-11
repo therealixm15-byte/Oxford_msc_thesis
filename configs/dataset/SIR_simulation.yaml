@@ -26,3 +26,5 @@ SIR:
   sigma_lower: 0.1
   sigma_upper: 0.3
 visualise: False
+
+normalization: null   # NOTE: filled in by preprocessing (mean_x, std_x, mean_y, std_y)

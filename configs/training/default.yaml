@@ -1,3 +1,4 @@
+nll_beta: 0.5     # 0 = plain NLL, 1 = mean gets the same push as with MSE
 pretraining:
     max_epoch: 11
     smooth_loss_weight: 0.1
@@ -6,9 +7,14 @@ pretraining:
 active_learning:
     max_epoch: 1
     smooth_loss_weight: 0.1
-    truncated_BPTT_length: 50
+    truncated_BPTT_length: 10
     num_nodes_to_test: 42
+    lr: 1e-4 # constant learning rate for fine-tuning in deployment
     mc_dropout_samples: 80
+
+    rollout_plot_policy: Random_Variable   # which policy's run to visualise (null = off)
+    rollout_plot_every: 30
+    rollout_observe_history: False # True = also treat the L past lags as fully observed
 
     policies:
         #BALSA_KL_Pairs_ASCTIA:
@@ -20,12 +26,12 @@ active_learning:
         # Degree_Centrality_ASCTIA:
         #   _target_: src.acquisition_funcs.Degree_Centrality_Variable
         #   _partial_: true
-        Random_ASCTIA:
-          _target_: src.acquisition_funcs.Random_Variable
-          _partial_: true
-        True_MSE_Oracle_ASCTIA:
-          _target_: src.acquisition_funcs.True_MSE_Oracle_Variable
-          _partial_: true
+        # Random_ASCTIA:
+        #   _target_: src.acquisition_funcs.Random_Variable
+        #   _partial_: true
+        # True_MSE_Oracle_ASCTIA:
+        #   _target_: src.acquisition_funcs.True_MSE_Oracle_Variable
+        #   _partial_: true
 
 
         #BALSA_KL_Pairs:
@@ -62,6 +68,22 @@ active_learning:
           _target_: src.acquisition_funcs.True_MSE_Oracle_Variable
           _partial_: true
 
+
+      #BALSA_KL_Pairs_Inci:
+        #  _target_: src.acquisition_funcs.BALSA_KL_Pairs_Variable
+        #  _partial_: true
+        # Predicted_Incidence_Inci:
+        #   _target_: src.acquisition_funcs.Predicted_Incidence_Variable
+        #   _partial_: true
+        # Degree_Centrality_Inci:
+        #   _target_: src.acquisition_funcs.Degree_Centrality_Variable
+        #   _partial_: true
+        Random_Inci:
+          _target_: src.acquisition_funcs.Random_Variable
+          _partial_: true
+        True_MSE_Oracle_Inci:
+          _target_: src.acquisition_funcs.True_MSE_Oracle_Variable
+          _partial_: true
 
 
 

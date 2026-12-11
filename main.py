@@ -1,7 +1,9 @@
 #from torch_geometric_temporal.dataset import ChickenpoxDatasetLoader
 #from torch_geometric_temporal.signal import temporal_signal_split
+import plotly.graph_objects as go
 from omegaconf import DictConfig, OmegaConf
-from hydra.utils import instantiate
+from hydra.utils import instantiate, to_absolute_path
+import hashlib
 import torch.nn as nn
 from tqdm import tqdm
 import hydra
@@ -67,9 +69,26 @@ def main(cfg: DictConfig):
     # ==================================================================
 
     print("Loading dataset...")
-    sir_simulations, populations, edge_index, edge_attr = get_multiple_sir_sims(
-        cfg
+    # cache the raw simulations; the file name depends on the dataset config and data seed,
+    # so any change to them automatically creates a new cache instead of loading a stale one
+    dataset_cfg_str = OmegaConf.to_yaml(cfg.dataset, resolve=True) + f"data_seed: {cfg.data_seed}"
+    cache_key = hashlib.md5(dataset_cfg_str.encode()).hexdigest()[:10]
+    sims_cache_path = to_absolute_path(
+        os.path.join(cfg.simulation_cache.dir, f"sir_sims_{cache_key}.pt")
     )
+    if cfg.simulation_cache.use and os.path.exists(sims_cache_path):
+        print(f"Loading cached simulations from {sims_cache_path}")
+        sir_simulations, populations, edge_index, edge_attr = torch.load(
+            sims_cache_path, weights_only=False
+        )
+    else:
+        sir_simulations, populations, edge_index, edge_attr = get_multiple_sir_sims(
+            cfg
+        )
+        if cfg.simulation_cache.use:
+            os.makedirs(os.path.dirname(sims_cache_path), exist_ok=True)
+            torch.save((sir_simulations, populations, edge_index, edge_attr), sims_cache_path)
+            print(f"Saved simulations to {sims_cache_path}")
 
     # Visualize raw SIR simulations (multiple) as GIFs over the mobility graph
     if cfg.dataset.visualise:
@@ -223,20 +242,59 @@ def main(cfg: DictConfig):
             f"Starting pre-training for seed {seed}..."
         )
 
-        full_model, num_nodes_to_test_list, prior_mse_curve, train_loss_history, eval_mse_history = (
-            train_surrogate_model(
-                dataset_train_full,
-                sim_ids_train,
-                dataset_test_full,
-                sim_ids_test,
-                full_model,
-                full_optimizer,
-                full_lr_scheduler,
-                simulation_params,
-                cfg,
-                device,
+        ckpt_cfg = cfg.pretrained_checkpoint
+        ckpt_path = to_absolute_path(ckpt_cfg.path)
+        # normalisation stats of the current data, used to check that a loaded checkpoint matches the data
+        current_normalization = cfg.dataset.get("normalization", None)
+        if current_normalization is not None:
+            current_normalization = OmegaConf.to_container(current_normalization, resolve=True)
+
+        if ckpt_cfg.load:
+            print(f"Loading pre-trained model from {ckpt_path} (skipping pre-training)")
+            ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+            # make sure the regenerated data is the same data the checkpoint was trained on
+            if (ckpt["data_seed"] != cfg.data_seed
+                    or ckpt["normalization"] != current_normalization):
+                raise ValueError(
+                    "Checkpoint was trained on different data (data_seed or normalization stats differ). "
+                    "Re-run pre-training with pretrained_checkpoint.load=False."
+                )
+            full_model.load_state_dict(ckpt["model_state"])
+            full_optimizer.load_state_dict(ckpt["optimizer_state"])
+            num_nodes_to_test_list = ckpt["num_nodes_to_test_list"]
+            inci_num_nodes_to_test_list = ckpt["inci_num_nodes_to_test_list"]
+            prior_mse_curve = ckpt["prior_mse_curve"]
+            train_loss_history = ckpt["train_loss_history"]
+            eval_mse_history = ckpt["eval_mse_history"]
+        else:
+            full_model, num_nodes_to_test_list, inci_num_nodes_to_test_list, prior_mse_curve, train_loss_history, eval_mse_history = (
+                train_surrogate_model(
+                    dataset_train_full,
+                    sim_ids_train,
+                    dataset_test_full,
+                    sim_ids_test,
+                    full_model,
+                    full_optimizer,
+                    full_lr_scheduler,
+                    simulation_params,
+                    cfg,
+                    device,
+                )
             )
-        )
+            if ckpt_cfg.save:
+                os.makedirs(os.path.dirname(ckpt_path), exist_ok=True)
+                torch.save({
+                    "model_state": full_model.state_dict(),
+                    "optimizer_state": full_optimizer.state_dict(),
+                    "num_nodes_to_test_list": num_nodes_to_test_list,
+                    "inci_num_nodes_to_test_list": inci_num_nodes_to_test_list,
+                    "prior_mse_curve": prior_mse_curve,
+                    "train_loss_history": train_loss_history,
+                    "eval_mse_history": eval_mse_history,
+                    "data_seed": cfg.data_seed,
+                    "normalization": current_normalization,
+                }, ckpt_path)
+                print(f"Saved pre-trained checkpoint to {ckpt_path}")
 
         all_seed_pretraining_histories.append({
             "Training Loss": {
@@ -417,21 +475,25 @@ def main(cfg: DictConfig):
         # ---------------------------------------------------------
         # Active-learning deployment
         # ---------------------------------------------------------
-        full_deployment_lr_scheduler = (
-            torch.optim.lr_scheduler.CosineAnnealingLR(
-                full_optimizer,
-                T_max=cfg.training.active_learning.max_epoch,
-                eta_min=1e-4,
-            )
+        # constant learning rate during deployment fine-tuning
+        deployment_lr = cfg.training.active_learning.lr
+        for opt in (full_optimizer, ablated_optimizer):
+            for group in opt.param_groups:
+                group["lr"] = deployment_lr
+
+        full_deployment_lr_scheduler = torch.optim.lr_scheduler.ConstantLR(
+            full_optimizer, factor=1.0, total_iters=0,
+        )
+        ablated_deployment_lr_scheduler = torch.optim.lr_scheduler.ConstantLR(
+            ablated_optimizer, factor=1.0, total_iters=0,
         )
 
-        ablated_deployment_lr_scheduler = (
-            torch.optim.lr_scheduler.CosineAnnealingLR(
-                ablated_optimizer,
-                T_max=cfg.training.active_learning.max_epoch,
-                eta_min=1e-4,
-            )
-        )
+        # reseed so deployment gets the same random numbers whether pre-training ran or was loaded
+        torch.manual_seed(seed)
+        random.seed(seed)
+        np.random.seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
 
         print(
             f"Starting AL deployment for seed {seed}..."
@@ -449,6 +511,7 @@ def main(cfg: DictConfig):
             ablated_deployment_lr_scheduler,
             simulation_params,
             num_nodes_to_test_list,
+            inci_num_nodes_to_test_list,
             prior_mse_curve,
             cfg,
             device,
@@ -680,6 +743,7 @@ def main(cfg: DictConfig):
             policy_name != "No_Fine_Tuning"
             and not policy_name.endswith("_Variable")
             and not policy_name.endswith("_ASCTIA")
+            and not policy_name.endswith("_Inci")
         )
     ]
 
@@ -874,11 +938,12 @@ def main(cfg: DictConfig):
 
 
     # ==================================================================
-    # FIXED VS VARIABLE VS ASCTIA FOR EACH POLICY
+    # FIXED VS VARIABLE VS ASCTIA VS Inci FOR EACH POLICY
     # ==================================================================
     for policy_name in paired_policy_names:
         variable_name = f"{policy_name}_Variable"
         adaptive_name = f"{policy_name}_ASCTIA"
+        inci_name = f"{policy_name}_Inci"
 
         comparison_histories = {
             "No_Fine_Tuning":
@@ -895,6 +960,12 @@ def main(cfg: DictConfig):
                 aggregated_policy_eval_histories[adaptive_name]
             )
 
+        # Add the incidence-based version when this policy has one.
+        if inci_name in aggregated_policy_eval_histories:
+            comparison_histories[inci_name] = (
+                aggregated_policy_eval_histories[inci_name]
+            )
+
         color_overrides = {
             "No_Fine_Tuning": "#636EFA",
             policy_name: "#EF553B",
@@ -903,6 +974,9 @@ def main(cfg: DictConfig):
 
         if adaptive_name in comparison_histories:
             color_overrides[adaptive_name] = "#AB63FA"
+
+        if inci_name in comparison_histories:
+            color_overrides[inci_name] = "#FFA15A"
 
         comparison_fig = create_policy_comparison_plot(
             comparison_histories,
